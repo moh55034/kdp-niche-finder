@@ -11,42 +11,74 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install requests pytrends
+      - run: pip install requests beautifulsoup4 lxml
       - name: Run probe
         run: |
           cat > probe.py <<'PY'
-          import requests, time, re, json
+          import requests, time, re
+          from bs4 import BeautifulSoup
           UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
                 "Accept-Language": "en-US,en;q=0.9"}
-          out = ["# Probe results", ""]
-          def row(name, status, note):
-              line = "| %s | %s | %s |" % (name, status, note)
-              print(line); out.append(line)
-          out += ["| Source | Result | Note |", "|---|---|---|"]
-          def get(name, url, check):
+          out = ["# Probe v2 results", ""]
+          def P(s=""):
+              print(s); out.append(s)
+          def is_block(html):
+              t = html.lower()
+              return ("enter the characters you see below" in t) or ("api-services-support@amazon.com" in t) or ("<title>robot check" in t)
+          # 1. Amazon autocomplete with several prefixes
+          P("## Amazon autocomplete")
+          for pre in ["maze book", "sudoku for kids", "road trip activity", "scissor skills"]:
               try:
-                  t = time.time()
-                  r = requests.get(url, headers=UA, timeout=25)
-                  note = check(r)
-                  row(name, "HTTP %d" % r.status_code, "%s (%.1fs, %d bytes)" % (note, time.time() - t, len(r.content)))
+                  r = requests.get("https://completion.amazon.com/api/2017/suggestions", params={"mid": "ATVPDKIKX0DER", "alias": "stripbooks", "prefix": pre}, headers=UA, timeout=20)
+                  P("- %s -> %s" % (pre, [s.get("value") for s in r.json().get("suggestions", [])]))
               except Exception as e:
-                  row(name, "ERROR", str(e)[:150])
-          def blocked(r):
-              t = r.text.lower()
-              return "BLOCKED/captcha" if ("captcha" in t or "robot" in t or "automated access" in t) else "no block text"
-          get("Amazon autocomplete", "https://completion.amazon.com/api/2017/suggestions?mid=ATVPDKIKX0DER&alias=stripbooks&prefix=maze+book+for", lambda r: "suggestions: " + str([s.get("value") for s in r.json().get("suggestions", [])][:8]) if r.ok else "failed")
-          get("Google suggest", "https://suggestqueries.google.com/complete/search?client=firefox&q=maze+book+for", lambda r: "suggestions: " + str(r.json()[1][:8]) if r.ok else "failed")
-          get("Amazon search page", "https://www.amazon.com/s?k=maze+book+for+kids&i=stripbooks", lambda r: "%s; asin tags found: %d" % (blocked(r), len(re.findall(r'data-asin="[A-Z0-9]{10}"', r.text))))
-          get("Amazon bestsellers page", "https://www.amazon.com/Best-Sellers-Books/zgbs/books", lambda r: "%s; asin links found: %d" % (blocked(r), len(set(re.findall(r'/dp/([A-Z0-9]{10})', r.text)))))
-          get("Amazon product page", "https://www.amazon.com/dp/B0CCTF94DR", lambda r: "%s; has review text: %s" % (blocked(r), "customer reviews" in r.text.lower()))
-          try:
-              from pytrends.request import TrendReq
-              p = TrendReq(hl="en-US", tz=0)
-              p.build_payload(["maze book"], timeframe="today 12-m")
-              d = p.interest_over_time()
-              row("Google Trends (pytrends)", "OK", "rows: %d, last value: %s" % (len(d), d["maze book"].iloc[-1] if len(d) else "none"))
-          except Exception as e:
-              row("Google Trends (pytrends)", "ERROR", str(e)[:150])
+                  P("- %s -> ERROR %s" % (pre, str(e)[:100]))
+          # 2. Search page parsing
+          P(""); P("## Amazon search parsing")
+          first_asin = None
+          for q in ["maze book for kids", "sudoku for kids 8-12"]:
+              r = requests.get("https://www.amazon.com/s", params={"k": q, "i": "stripbooks"}, headers=UA, timeout=25)
+              P("### %s | HTTP %d | bytes %d | real captcha page: %s" % (q, r.status_code, len(r.content), is_block(r.text)))
+              s = BeautifulSoup(r.text, "lxml")
+              n = 0
+              for d in s.select("div[data-asin]"):
+                  a = d.get("data-asin")
+                  if not a: continue
+                  h = d.select_one("h2")
+                  title = h.get_text(" ", strip=True) if h else None
+                  price = d.select_one("span.a-price span.a-offscreen")
+                  rating = d.select_one("span.a-icon-alt")
+                  rev = d.select_one("span.a-size-base.s-underline-text")
+                  if not title: continue
+                  n += 1
+                  if first_asin is None: first_asin = a
+                  if n <= 6:
+                      P("- %s | %s | %s | %s | %s reviews" % (a, (title or "")[:70], price.get_text() if price else "no price", rating.get_text() if rating else "no rating", rev.get_text() if rev else "?"))
+              P("items with title: %d" % n)
+              time.sleep(2)
+          # 3. Product page: reviews + bestseller rank + page count
+          P(""); P("## Amazon product page (%s)" % first_asin)
+          if first_asin:
+              r = requests.get("https://www.amazon.com/dp/" + first_asin, headers=UA, timeout=25)
+              P("HTTP %d | bytes %d | real captcha page: %s" % (r.status_code, len(r.content), is_block(r.text)))
+              s = BeautifulSoup(r.text, "lxml")
+              revs = s.select("[data-hook=review]")
+              P("review blocks on page: %d" % len(revs))
+              for rv in revs[:3]:
+                  st = rv.select_one("[data-hook=review-star-rating], [data-hook=cmps-review-star-rating]")
+                  bd = rv.select_one("[data-hook=review-body]")
+                  P("- %s | %s" % (st.get_text(strip=True) if st else "?", (bd.get_text(" ", strip=True)[:140] if bd else "")))
+              txt = s.get_text(" ", strip=True)
+              m = re.search(r"Best Sellers Rank[^#]*(#[\d,]+ in Books)", txt)
+              P("best sellers rank: %s" % (m.group(1) if m else "not found"))
+              m = re.search(r"(\d+) pages", txt)
+              P("pages: %s" % (m.group(1) if m else "not found"))
+              r2 = requests.get("https://www.amazon.com/product-reviews/%s/?filterByStar=one_star" % first_asin, headers=UA, timeout=25, allow_redirects=True)
+              P("one-star reviews page: HTTP %d | final url: %s | sign-in required: %s" % (r2.status_code, r2.url[:80], "ap/signin" in r2.url or "Sign in" in r2.text[:5000]))
+          # 4. Google suggest
+          P(""); P("## Google suggest")
+          r = requests.get("https://suggestqueries.google.com/complete/search", params={"client": "firefox", "q": "kids activity book for"}, headers=UA, timeout=20)
+          P(str(r.json()[1]))
           open("probe_results.md", "w").write("\n".join(out) + "\n")
           PY
           python probe.py
@@ -59,5 +91,6 @@ jobs:
           git config user.name "github-actions"
           git config user.email "actions@github.com"
           git add probe_results.md
-          git commit -m "Add probe results" || echo "nothing to commit"
+          git commit -m "Update probe results" || echo "nothing to commit"
+          git pull --rebase || true
           git push || echo "push skipped"
