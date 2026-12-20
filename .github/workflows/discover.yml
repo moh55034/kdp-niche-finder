@@ -1,0 +1,115 @@
+name: Discover niches
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1"
+permissions:
+  contents: write
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install requests
+      - name: Run discovery
+        run: |
+          cat > niche_finder.py <<'PY'
+          import requests, time, json, os, csv, string, datetime, collections
+
+          UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"}
+          SEEDS = {
+           "kids activity": ["maze book", "sudoku for kids", "word search for kids", "dot to dot", "coloring book for kids",
+             "activity book for kids", "scissor skills", "handwriting practice", "road trip activity book", "airplane activity book",
+             "spot the difference", "hidden pictures", "logic puzzles for kids", "preschool workbook", "kindergarten workbook",
+             "tracing letters", "connect the dots", "would you rather", "crossword for kids", "math puzzles for kids"],
+           "short guides": ["first time owner", "beginner guide", "handbook for beginners", "quick start guide", "checklist book",
+             "new puppy", "new kitten", "pet care for kids", "new baby sibling", "moving to a new home", "starting school"],
+           "journals": ["guided journal", "gratitude journal", "prompt journal", "anxiety journal", "journal for kids",
+             "planner for teachers", "undated planner", "recovery journal", "caregiver journal", "pregnancy journal",
+             "grief journal", "travel journal", "habit tracker", "prayer journal"],
+          }
+          BAD = ["free", "pdf", "printable", "online", "app", "download", "game for", "walmart", "target", "near me", "kindle unlimited"]
+          SLEEP = 0.25
+
+          def amazon(prefix):
+              try:
+                  r = requests.get("https://completion.amazon.com/api/2017/suggestions",
+                      params={"mid": "ATVPDKIKX0DER", "alias": "stripbooks", "prefix": prefix}, headers=UA, timeout=20)
+                  return [s.get("value", "").lower().strip() for s in r.json().get("suggestions", []) if s.get("value")]
+              except Exception:
+                  return []
+
+          def google(q):
+              try:
+                  r = requests.get("https://suggestqueries.google.com/complete/search", params={"client": "firefox", "q": q}, headers=UA, timeout=20)
+                  return [x.lower().strip() for x in r.json()[1]]
+              except Exception:
+                  return []
+
+          def main():
+              today = datetime.date.today().isoformat()
+              cands = collections.defaultdict(lambda: {"score": 0.0, "seeds": set(), "groups": set(), "g": False, "hits": 0})
+              google_set = set()
+              for group, seeds in SEEDS.items():
+                  for seed in seeds:
+                      for q in [seed, seed + " for", seed + " book"]:
+                          google_set.update(google(q)); time.sleep(SLEEP)
+                      for suffix in [""," for"] + [" " + c for c in string.ascii_lowercase]:
+                          lst = amazon(seed + suffix); time.sleep(SLEEP)
+                          for rank, v in enumerate(lst):
+                              c = cands[v]
+                              c["score"] += 1.0 / (rank + 1)
+                              c["seeds"].add(seed); c["groups"].add(group); c["hits"] += 1
+                      print("done", seed, len(cands), flush=True)
+              rows = []
+              for v, c in cands.items():
+                  if any(b in v for b in BAD): continue
+                  if len(v.split()) < 3: continue
+                  c["g"] = v in google_set
+                  total = c["score"] + 0.3 * len(c["seeds"]) + (1.0 if c["g"] else 0.0)
+                  rows.append({"niche": v, "score": round(total, 2), "group": "/".join(sorted(c["groups"])),
+                               "amazon_hits": c["hits"], "seeds": len(c["seeds"]), "in_google": c["g"]})
+              rows.sort(key=lambda r: -r["score"])
+              os.makedirs("results/history", exist_ok=True)
+              prev = set()
+              hist = sorted(f for f in os.listdir("results/history") if f.endswith(".json") and f[:10] != today)
+              if hist:
+                  prev = set(json.load(open("results/history/" + hist[-1])))
+              json.dump([r["niche"] for r in rows], open("results/history/%s.json" % today, "w"))
+              with open("results/niches_latest.csv", "w", newline="") as f:
+                  w = csv.DictWriter(f, fieldnames=list(rows[0].keys()) if rows else ["niche"]); w.writeheader(); w.writerows(rows)
+              md = ["# Niche discovery report (%s)" % today, "",
+                    "Source: Amazon Books autocomplete + Google suggest. Score = demand proxy only (suggestion rank, repeats, Google match). **Competition is NOT checked here.**", ""]
+              md += ["## Top 40 overall", "", "| # | Niche | Score | Group | Google |", "|---|---|---|---|---|"]
+              for i, r in enumerate(rows[:40], 1):
+                  md.append("| %d | %s | %s | %s | %s |" % (i, r["niche"], r["score"], r["group"], "yes" if r["in_google"] else ""))
+              new = [r for r in rows if prev and r["niche"] not in prev][:40]
+              md += ["", "## New since last run (%d total)" % len([r for r in rows if prev and r["niche"] not in prev]), ""]
+              if not prev: md.append("First run: no previous snapshot to compare yet.")
+              for r in new: md.append("- %s (score %s)" % (r["niche"], r["score"]))
+              for g in SEEDS:
+                  md += ["", "## Top 12: %s" % g, ""]
+                  for r in [x for x in rows if g in x["group"]][:12]: md.append("- %s (score %s)" % (r["niche"], r["score"]))
+              open("results/niches_latest.md", "w").write("\n".join(md) + "\n")
+              print("\n".join(md[:60]))
+
+          if __name__ == "__main__":
+              main()
+          PY
+          python niche_finder.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: niche-results
+          path: results/
+      - name: Commit results
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add results
+          git commit -m "Niche report $(date +%F)" || echo "nothing to commit"
+          git pull --rebase || true
+          git push || echo "push skipped"
