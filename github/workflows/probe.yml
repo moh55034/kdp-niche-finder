@@ -1,0 +1,63 @@
+name: Probe free data sources
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install requests pytrends
+      - name: Run probe
+        run: |
+          cat > probe.py <<'PY'
+          import requests, time, re, json
+          UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+                "Accept-Language": "en-US,en;q=0.9"}
+          out = ["# Probe results", ""]
+          def row(name, status, note):
+              line = "| %s | %s | %s |" % (name, status, note)
+              print(line); out.append(line)
+          out += ["| Source | Result | Note |", "|---|---|---|"]
+          def get(name, url, check):
+              try:
+                  t = time.time()
+                  r = requests.get(url, headers=UA, timeout=25)
+                  note = check(r)
+                  row(name, "HTTP %d" % r.status_code, "%s (%.1fs, %d bytes)" % (note, time.time() - t, len(r.content)))
+              except Exception as e:
+                  row(name, "ERROR", str(e)[:150])
+          def blocked(r):
+              t = r.text.lower()
+              return "BLOCKED/captcha" if ("captcha" in t or "robot" in t or "automated access" in t) else "no block text"
+          get("Amazon autocomplete", "https://completion.amazon.com/api/2017/suggestions?mid=ATVPDKIKX0DER&alias=stripbooks&prefix=maze+book+for", lambda r: "suggestions: " + str([s.get("value") for s in r.json().get("suggestions", [])][:8]) if r.ok else "failed")
+          get("Google suggest", "https://suggestqueries.google.com/complete/search?client=firefox&q=maze+book+for", lambda r: "suggestions: " + str(r.json()[1][:8]) if r.ok else "failed")
+          get("Amazon search page", "https://www.amazon.com/s?k=maze+book+for+kids&i=stripbooks", lambda r: "%s; asin tags found: %d" % (blocked(r), len(re.findall(r'data-asin="[A-Z0-9]{10}"', r.text))))
+          get("Amazon bestsellers page", "https://www.amazon.com/Best-Sellers-Books/zgbs/books", lambda r: "%s; asin links found: %d" % (blocked(r), len(set(re.findall(r'/dp/([A-Z0-9]{10})', r.text)))))
+          get("Amazon product page", "https://www.amazon.com/dp/B0CCTF94DR", lambda r: "%s; has review text: %s" % (blocked(r), "customer reviews" in r.text.lower()))
+          try:
+              from pytrends.request import TrendReq
+              p = TrendReq(hl="en-US", tz=0)
+              p.build_payload(["maze book"], timeframe="today 12-m")
+              d = p.interest_over_time()
+              row("Google Trends (pytrends)", "OK", "rows: %d, last value: %s" % (len(d), d["maze book"].iloc[-1] if len(d) else "none"))
+          except Exception as e:
+              row("Google Trends (pytrends)", "ERROR", str(e)[:150])
+          open("probe_results.md", "w").write("\n".join(out) + "\n")
+          PY
+          python probe.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-results
+          path: probe_results.md
+      - name: Commit results
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add probe_results.md
+          git commit -m "Add probe results" || echo "nothing to commit"
+          git push || echo "push skipped"
