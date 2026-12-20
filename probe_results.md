@@ -1,10 +1,18 @@
-# Probe results
+# Probe v2 results
 
-| Source | Result | Note |
-|---|---|---|
-| Amazon autocomplete | HTTP 200 | suggestions: ['maze book for kids'] (0.3s, 432 bytes) |
-| Google suggest | HTTP 200 | suggestions: ['maze book for kids', 'maze book for 5 year old', 'maze book for 4 year old', 'maze book for adults', 'maze book for 6 year old', 'maze book for preschoolers', 'maze book for 8 year old', 'maze book for 3 year old'] (0.1s, 379 bytes) |
-| Amazon search page | HTTP 200 | BLOCKED/captcha; asin tags found: 54 (0.9s, 1391975 bytes) |
-| Amazon bestsellers page | HTTP 200 | BLOCKED/captcha; asin links found: 30 (0.8s, 692829 bytes) |
-| Amazon product page | HTTP 200 | BLOCKED/captcha; has review text: True (2.0s, 2546665 bytes) |
-| Google Trends (pytrends) | ERROR | The request failed: Google returned a response with code 429 |
+## Amazon autocomplete
+- maze book -> ['maze books for kids ages 4-8', 'maze book', 'maze books for kids ages 8-12', 'maze book for kids']
+- sudoku for kids -> ['sudoku for kids', 'sudoku for kids ages 8-12']
+- road trip activity -> ['road trip activity book for adults']
+- scissor skills -> ['scissor skills activity book', 'scissor skills', 'scissor skills for kids ages 3-5']
+
+## Amazon search parsing
+### maze book for kids | HTTP 200 | bytes 2336 | real captcha page: False
+items with title: 0
+### sudoku for kids 8-12 | HTTP 200 | bytes 2344 | real captcha page: False
+items with title: 0
+
+## Amazon product page (None)
+
+## Google suggest
+['kids activity book for wedding', 'kids activity book for travel', 'kids activity book for plane', 'kids activity book for car', 'kids activity book for 4 year old', 'kids activity book for baby shower', 'kids activity book for church', 'kids activity books for restaurants', 'kids activity booklet for wedding', 'kids activity books for holiday']
