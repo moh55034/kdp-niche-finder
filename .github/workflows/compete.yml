@@ -10,7 +10,7 @@ permissions:
 jobs:
   compete:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -88,7 +88,7 @@ jobs:
                       last = "HTTP %d, %d bytes, no items; start: %s" % (r.status_code, len(r.content), re.sub(r"\s+", " ", r.text[:300]))
                   except Exception as e:
                       last = "ERROR " + str(e)[:150]
-                  time.sleep(8 + attempt * 8)
+                  time.sleep(20 + attempt * 25)
               return [], last
 
           def details(asin):
@@ -145,7 +145,7 @@ jobs:
                   if not DEBUG:
                       for k, it in enumerate(top[:3]): DEBUG.append("SEARCH CARD %d (%s):\n%s\n" % (k + 1, q, it.get("raw", "")))
                   for i in top:
-                      i.update(details(i["asin"])); time.sleep(5)
+                      i.update(details(i["asin"])); time.sleep(10 + random.random() * 6)
                       if i.get("reviews") is None: i["reviews"] = i.get("ratings_pdp")
                   revs = [i["reviews"] for i in top if i["reviews"] is not None]
                   big = sum(1 for x in revs if x > 1000)
@@ -166,7 +166,7 @@ jobs:
                           rpm = (" | %.1f ratings/month" % ((i["reviews"] or 0) / i["age_months"])) if (i.get("age_months") and i["reviews"] is not None) else ""
                           ex = " | BSR %s | %s months old | %s pages%s" % (i.get("bsr"), ("%.0f" % i["age_months"]) if i.get("age_months") else "?", i.get("pages"), rpm)
                       detail.append("- %s | %s | %s | %s ratings | %s%s" % (i["asin"], i["price"], i["rating"], i["reviews"], i["title"][:80], ex))
-                  time.sleep(6)
+                  time.sleep(75 + random.random() * 30)
               os.makedirs("results", exist_ok=True)
               open("results/debug.txt", "w").write("\n\n".join(DEBUG + PDEBUG))
               open("results/competition_latest.md", "w").write("\n".join(out + summary + detail) + "\n")
