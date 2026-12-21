@@ -32,6 +32,7 @@ jobs:
            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0 Safari/537.36 Edg/123.0",
           ]
           NICHES = [n.strip() for n in os.environ.get("NICHES", "").split(",") if n.strip()]
+          MONTHS = {m: i + 1 for i, m in enumerate(["January","February","March","April","May","June","July","August","September","October","November","December"])}
 
           def num(s):
               s = (s or "").replace(",", "").strip().upper()
@@ -52,6 +53,12 @@ jobs:
                   price = d.select_one("span.a-price span.a-offscreen")
                   rating = d.select_one("span.a-icon-alt")
                   rev = d.select_one("a[href*='customerReviews'] span, span.a-size-base.s-underline-text")
+                  rv = num(rev.get_text()) if rev else None
+                  if rv is None:
+                      for el in d.select("[aria-label]"):
+                          m = re.search(r"([\d,.]+K?)\s+(?:ratings?|reviews?)", el.get("aria-label", ""), re.I)
+                          if m:
+                              rv = num(m.group(1)); break
                   sponsored = "sponsored" in d.get_text(" ", strip=True).lower()[:300]
                   p = None
                   if price:
@@ -61,7 +68,7 @@ jobs:
                   if rating:
                       m = re.search(r"[\d.]+", rating.get_text())
                       r = float(m.group()) if m else None
-                  items.append({"asin": asin, "title": title, "price": p, "rating": r, "reviews": num(rev.get_text()) if rev else None, "sponsored": sponsored})
+                  items.append({"asin": asin, "title": title, "price": p, "rating": r, "reviews": rv, "sponsored": sponsored})
               return items
 
           def fetch(q):
@@ -80,8 +87,6 @@ jobs:
                   time.sleep(8 + attempt * 8)
               return [], last
 
-          MONTHS = {m: i + 1 for i, m in enumerate(["January","February","March","April","May","June","July","August","September","October","November","December"])}
-
           def details(asin):
               for attempt in range(3):
                   try:
@@ -96,12 +101,14 @@ jobs:
                           age = max((datetime.date.today() - d).days / 30.4, 0.5)
                       m = re.search(r"(\d{2,3}) pages", txt)
                       pages = int(m.group(1)) if m else None
+                      m = re.search(r"([\d,]+)\s+ratings?", txt)
+                      rat = int(m.group(1).replace(",", "")) if m else None
                       if bsr or age or pages:
-                          return {"bsr": bsr, "age_months": age, "pages": pages}
+                          return {"bsr": bsr, "age_months": age, "pages": pages, "ratings_pdp": rat}
                   except Exception:
                       pass
                   time.sleep(6 + attempt * 6)
-              return {"bsr": None, "age_months": None, "pages": None}
+              return {"bsr": None, "age_months": None, "pages": None, "ratings_pdp": None}
 
           def med(xs):
               xs = [x for x in xs if x is not None]
@@ -109,8 +116,8 @@ jobs:
 
           def main():
               out = ["# Competition check (%s)" % datetime.date.today().isoformat(), "",
-                     "Top organic results on page 1 of Amazon Books search. Reviews = rough competition proxy. BSR = Best Sellers Rank (lower = sells more). Rule used: BSR < 200,000 and < 100 reviews counts as selling with few reviews (my rough threshold, not verified).", ""]
-              summary = ["| Niche | Books read | Median price | Median reviews | Books >1000 reviews | Weak (<50 reviews) | Median BSR (top 6) | Selling with few reviews | Verdict hint |", "|---|---|---|---|---|---|---|---|---|"]
+                     "Top organic results on page 1 of Amazon Books search. Reviews/ratings = rough competition proxy. BSR = Best Sellers Rank (lower = sells more). Rule used: BSR < 200,000 and < 100 ratings counts as selling with few reviews (my rough threshold, not verified). Books whose rating count could not be read are NOT counted.", ""]
+              summary = ["| Niche | Books read | Median price | Median ratings (top 6) | Top-6 >1000 ratings | Top-6 <50 ratings | Median BSR (top 6) | Selling with few ratings | Verdict hint |", "|---|---|---|---|---|---|---|---|---|"]
               detail = []
               for q in NICHES:
                   items, note = fetch(q)
@@ -119,23 +126,29 @@ jobs:
                   if not org:
                       summary.append("| %s | 0 | - | - | - | - | - | - | BLOCKED/no data |" % q)
                       continue
-                  revs = [i["reviews"] for i in org if i["reviews"] is not None]
+                  top = org[:6]
+                  for i in top:
+                      i.update(details(i["asin"])); time.sleep(5)
+                      if i.get("reviews") is None: i["reviews"] = i.get("ratings_pdp")
+                  revs = [i["reviews"] for i in top if i["reviews"] is not None]
                   big = sum(1 for x in revs if x > 1000)
                   weak = sum(1 for x in revs if x < 50)
                   mr = med(revs)
-                  for i in org[:6]:
-                      i.update(details(i["asin"])); time.sleep(5)
-                  bsrs = [i.get("bsr") for i in org[:6] if i.get("bsr")]
-                  few = sum(1 for i in org[:6] if i.get("bsr") and i["bsr"] < 200000 and (i["reviews"] or 0) < 100)
-                  hint = "crowded" if (mr or 0) > 500 or big >= 5 else ("open" if few >= 2 else "mixed")
+                  bsrs = [i["bsr"] for i in top if i.get("bsr")]
+                  few = sum(1 for i in top if i.get("bsr") and i["reviews"] is not None and i["bsr"] < 200000 and i["reviews"] < 100)
+                  if not revs:
+                      hint = "ratings unavailable - cannot judge"
+                  else:
+                      hint = "crowded" if (mr or 0) > 500 or big >= 3 else ("open" if few >= 2 else "mixed")
                   if not bsrs: hint += " (BSR unavailable)"
-                  summary.append("| %s | %d | %s | %s | %d | %d | %s | %s | %s |" % (q, len(org), ("$%.2f" % med([i["price"] for i in org])) if med([i["price"] for i in org]) else "-", int(mr) if mr else "-", big, weak, ("%d" % med(bsrs)) if bsrs else "-", "%d of 6" % few if bsrs else "-", hint))
+                  mp = med([i["price"] for i in org])
+                  summary.append("| %s | %d | %s | %s | %d | %d | %s | %s | %s |" % (q, len(org), ("$%.2f" % mp) if mp else "-", int(mr) if mr is not None else "-", big, weak, ("%d" % med(bsrs)) if bsrs else "-", ("%d of 6" % few) if revs else "-", hint))
                   for i in org[:10]:
                       ex = ""
                       if i.get("bsr") or i.get("age_months") or i.get("pages"):
-                          rpm = (" | %.1f reviews/month" % ((i["reviews"] or 0) / i["age_months"])) if i.get("age_months") else ""
+                          rpm = (" | %.1f ratings/month" % ((i["reviews"] or 0) / i["age_months"])) if (i.get("age_months") and i["reviews"] is not None) else ""
                           ex = " | BSR %s | %s months old | %s pages%s" % (i.get("bsr"), ("%.0f" % i["age_months"]) if i.get("age_months") else "?", i.get("pages"), rpm)
-                      detail.append("- %s | %s | %s | %s reviews | %s%s" % (i["asin"], i["price"], i["rating"], i["reviews"], i["title"][:80], ex))
+                      detail.append("- %s | %s | %s | %s ratings | %s%s" % (i["asin"], i["price"], i["rating"], i["reviews"], i["title"][:80], ex))
                   time.sleep(6)
               os.makedirs("results", exist_ok=True)
               open("results/competition_latest.md", "w").write("\n".join(out + summary + detail) + "\n")
