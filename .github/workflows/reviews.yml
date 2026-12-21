@@ -8,6 +8,9 @@ on:
       topn:
         description: "How many top books to read"
         default: "8"
+      asins:
+        description: "Book ASINs (comma separated). If filled, the search page is skipped."
+        default: "B0GRHQ68XB,B0HT6DCBRF,B0GRTKVGW7,1646385047,B0F67J18W2,1605531618,B0FLKDJ8K3,B0GJ6XMJX9"
 permissions:
   contents: write
 jobs:
@@ -24,6 +27,7 @@ jobs:
         env:
           NICHE: ${{ github.event.inputs.niche }}
           TOPN: ${{ github.event.inputs.topn }}
+          ASINS: ${{ github.event.inputs.asins }}
         run: |
           cat > reviews.py <<'PY'
           import requests, time, os, re, random, datetime, io, collections
@@ -35,6 +39,7 @@ jobs:
            "Mozilla/5.0 (X11; Linux x86_64; rv:125.0) Gecko/20100101 Firefox/125.0",
           ]
           NICHE = os.environ.get("NICHE", "spot the difference for seniors").strip()
+          ASINS = [a.strip() for a in os.environ.get("ASINS", "").split(",") if a.strip()]
           TOPN = int(os.environ.get("TOPN", "8") or 8)
           BUCKETS = {
            "print/text too small": ["too small", "small print", "tiny", "hard to read", "magnif", "squint"],
@@ -84,6 +89,13 @@ jobs:
                       if "Best Sellers Rank" not in txt and attempt < 2:
                           time.sleep(15 + attempt * 20); continue
                       out = {"asin": asin, "reviews": [], "raw_says": ""}
+                      t_el = s.select_one("#productTitle")
+                      out["title"] = t_el.get_text(" ", strip=True) if t_el else None
+                      im_el = s.select_one("#landingImage, #imgBlkFront, #main-image")
+                      out["img"] = (im_el.get("data-old-hires") or im_el.get("src")) if im_el else None
+                      if not out["img"]:
+                          og = s.select_one("meta[property='og:image']")
+                          out["img"] = og.get("content") if og else None
                       m = re.search(r"Customers say\s*(.{0,700}?)(?:Select to learn more|AI-generated from the text of customer reviews|Report an issue)", txt)
                       if m: out["says"] = m.group(1).strip()
                       else:
@@ -121,7 +133,7 @@ jobs:
           def main():
               slug = re.sub(r"[^a-z0-9]+", "_", NICHE.lower()).strip("_")
               os.makedirs("results/covers", exist_ok=True)
-              items = search(NICHE)[:TOPN]
+              items = [{"asin": a, "title": a, "img": None} for a in ASINS[:TOPN]] if ASINS else search(NICHE)[:TOPN]
               md = ["# Reviews & cover analysis: %s (%s)" % (NICHE, datetime.date.today().isoformat()), "",
                     "Only the reviews Amazon shows on each product page without sign-in (usually a small sample) are read. Complaint buckets are keyword counts, a rough guide.", ""]
               if not items:
@@ -129,8 +141,10 @@ jobs:
               words = collections.Counter(); bucket_hits = collections.defaultdict(list); n_bad = 0; n_all = 0
               detail = []
               for k, it in enumerate(items, 1):
-                  words.update(w for w in re.findall(r"[a-z]{4,}", it["title"].lower()))
                   p = product(it["asin"]); time.sleep(10 + random.random() * 8)
+                  if p.get("title"): it["title"] = p["title"]
+                  if not it.get("img"): it["img"] = p.get("img")
+                  words.update(w for w in re.findall(r"[a-z]{4,}", it["title"].lower()))
                   pal = cover_palette(it["img"], "results/covers/%02d_%s.jpg" % (k, it["asin"])) if it.get("img") else []
                   detail += ["", "## %d. %s" % (k, it["title"][:110]),
                              "- ASIN %s | BSR %s | ratings %s | pages %s | dims %s | published %s | publisher %s" % (it["asin"], p.get("bsr"), p.get("ratings"), p.get("pages"), p.get("dims"), p.get("date"), p.get("publisher")),
