@@ -1,0 +1,159 @@
+name: Check competition
+on:
+  workflow_dispatch:
+    inputs:
+      niches:
+        description: "Niche search phrases, comma separated"
+        default: "scissor skills for kids ages 3-5,road trip activity book for adults,spot the difference for seniors,dot to dot books for adults,math puzzles for kids ages 8-12,airplane activity book for girls ages 4-8"
+permissions:
+  contents: write
+jobs:
+  compete:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install requests beautifulsoup4 lxml
+      - name: Run check
+        env:
+          NICHES: ${{ github.event.inputs.niches }}
+        run: |
+          cat > compete.py <<'PY'
+          import requests, time, os, re, statistics, random, datetime
+          from bs4 import BeautifulSoup
+
+          UAS = [
+           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+           "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15",
+           "Mozilla/5.0 (X11; Linux x86_64; rv:125.0) Gecko/20100101 Firefox/125.0",
+           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0 Safari/537.36 Edg/123.0",
+          ]
+          NICHES = [n.strip() for n in os.environ.get("NICHES", "").split(",") if n.strip()]
+
+          def num(s):
+              s = (s or "").replace(",", "").strip().upper()
+              try:
+                  if s.endswith("K"): return int(float(s[:-1]) * 1000)
+                  return int(float(s))
+              except Exception:
+                  return None
+
+          def parse(html):
+              s = BeautifulSoup(html, "lxml")
+              items = []
+              for d in s.select("div[data-component-type=s-search-result]"):
+                  asin = d.get("data-asin")
+                  h = d.select_one("h2")
+                  title = h.get_text(" ", strip=True) if h else None
+                  if not asin or not title: continue
+                  price = d.select_one("span.a-price span.a-offscreen")
+                  rating = d.select_one("span.a-icon-alt")
+                  rev = d.select_one("a[href*='customerReviews'] span, span.a-size-base.s-underline-text")
+                  sponsored = "sponsored" in d.get_text(" ", strip=True).lower()[:300]
+                  p = None
+                  if price:
+                      m = re.search(r"[\d.]+", price.get_text().replace(",", ""))
+                      p = float(m.group()) if m else None
+                  r = None
+                  if rating:
+                      m = re.search(r"[\d.]+", rating.get_text())
+                      r = float(m.group()) if m else None
+                  items.append({"asin": asin, "title": title, "price": p, "rating": r, "reviews": num(rev.get_text()) if rev else None, "sponsored": sponsored})
+              return items
+
+          def fetch(q):
+              last = ""
+              for attempt in range(5):
+                  try:
+                      r = requests.get("https://www.amazon.com/s", params={"k": q, "i": "stripbooks"},
+                                       headers={"User-Agent": random.choice(UAS), "Accept-Language": "en-US,en;q=0.9",
+                                                "Accept": "text/html,application/xhtml+xml"}, timeout=30)
+                      items = parse(r.text)
+                      if items:
+                          return items, "ok after %d attempt(s)" % (attempt + 1)
+                      last = "HTTP %d, %d bytes, no items; start: %s" % (r.status_code, len(r.content), re.sub(r"\s+", " ", r.text[:300]))
+                  except Exception as e:
+                      last = "ERROR " + str(e)[:150]
+                  time.sleep(8 + attempt * 8)
+              return [], last
+
+          MONTHS = {m: i + 1 for i, m in enumerate(["January","February","March","April","May","June","July","August","September","October","November","December"])}
+
+          def details(asin):
+              for attempt in range(3):
+                  try:
+                      r = requests.get("https://www.amazon.com/dp/" + asin, headers={"User-Agent": random.choice(UAS), "Accept-Language": "en-US,en;q=0.9"}, timeout=30)
+                      txt = BeautifulSoup(r.text, "lxml").get_text(" ", strip=True)
+                      m = re.search(r"Best Sellers Rank\W*#([\d,]+) in Books", txt)
+                      bsr = int(m.group(1).replace(",", "")) if m else None
+                      m = re.search(r"Publication date\W*([A-Z][a-z]+) (\d{1,2}), (\d{4})", txt)
+                      age = None
+                      if m and m.group(1) in MONTHS:
+                          d = datetime.date(int(m.group(3)), MONTHS[m.group(1)], min(int(m.group(2)), 28))
+                          age = max((datetime.date.today() - d).days / 30.4, 0.5)
+                      m = re.search(r"(\d{2,3}) pages", txt)
+                      pages = int(m.group(1)) if m else None
+                      if bsr or age or pages:
+                          return {"bsr": bsr, "age_months": age, "pages": pages}
+                  except Exception:
+                      pass
+                  time.sleep(6 + attempt * 6)
+              return {"bsr": None, "age_months": None, "pages": None}
+
+          def med(xs):
+              xs = [x for x in xs if x is not None]
+              return statistics.median(xs) if xs else None
+
+          def main():
+              out = ["# Competition check (%s)" % datetime.date.today().isoformat(), "",
+                     "Top organic results on page 1 of Amazon Books search. Reviews = rough competition proxy. BSR = Best Sellers Rank (lower = sells more). Rule used: BSR < 200,000 and < 100 reviews counts as selling with few reviews (my rough threshold, not verified).", ""]
+              summary = ["| Niche | Books read | Median price | Median reviews | Books >1000 reviews | Weak (<50 reviews) | Median BSR (top 6) | Selling with few reviews | Verdict hint |", "|---|---|---|---|---|---|---|---|---|"]
+              detail = []
+              for q in NICHES:
+                  items, note = fetch(q)
+                  org = [i for i in items if not i["sponsored"]][:16]
+                  detail += ["", "## " + q, "status: " + note, ""]
+                  if not org:
+                      summary.append("| %s | 0 | - | - | - | - | - | - | BLOCKED/no data |" % q)
+                      continue
+                  revs = [i["reviews"] for i in org if i["reviews"] is not None]
+                  big = sum(1 for x in revs if x > 1000)
+                  weak = sum(1 for x in revs if x < 50)
+                  mr = med(revs)
+                  for i in org[:6]:
+                      i.update(details(i["asin"])); time.sleep(5)
+                  bsrs = [i.get("bsr") for i in org[:6] if i.get("bsr")]
+                  few = sum(1 for i in org[:6] if i.get("bsr") and i["bsr"] < 200000 and (i["reviews"] or 0) < 100)
+                  hint = "crowded" if (mr or 0) > 500 or big >= 5 else ("open" if few >= 2 else "mixed")
+                  if not bsrs: hint += " (BSR unavailable)"
+                  summary.append("| %s | %d | %s | %s | %d | %d | %s | %s | %s |" % (q, len(org), ("$%.2f" % med([i["price"] for i in org])) if med([i["price"] for i in org]) else "-", int(mr) if mr else "-", big, weak, ("%d" % med(bsrs)) if bsrs else "-", "%d of 6" % few if bsrs else "-", hint))
+                  for i in org[:10]:
+                      ex = ""
+                      if i.get("bsr") or i.get("age_months") or i.get("pages"):
+                          rpm = (" | %.1f reviews/month" % ((i["reviews"] or 0) / i["age_months"])) if i.get("age_months") else ""
+                          ex = " | BSR %s | %s months old | %s pages%s" % (i.get("bsr"), ("%.0f" % i["age_months"]) if i.get("age_months") else "?", i.get("pages"), rpm)
+                      detail.append("- %s | %s | %s | %s reviews | %s%s" % (i["asin"], i["price"], i["rating"], i["reviews"], i["title"][:80], ex))
+                  time.sleep(6)
+              os.makedirs("results", exist_ok=True)
+              open("results/competition_latest.md", "w").write("\n".join(out + summary + detail) + "\n")
+              print("\n".join(out + summary + detail))
+
+          if __name__ == "__main__":
+              main()
+          PY
+          python compete.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: competition-results
+          path: results/competition_latest.md
+      - name: Commit results
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add results
+          git commit -m "Competition report $(date +%F)" || echo "nothing to commit"
+          git pull --rebase || true
+          git push || echo "push skipped"
