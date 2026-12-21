@@ -55,12 +55,14 @@ jobs:
                   price = d.select_one("span.a-price span.a-offscreen")
                   rating = d.select_one("span.a-icon-alt")
                   rev = d.select_one("a[href*='customerReviews'] span, span.a-size-base.s-underline-text")
-                  rv = num(rev.get_text()) if rev else None
+                  rv = None
+                  m = re.search(r'aria-label="([\d,]+)\s+ratings?"', str(d), re.I)
+                  if m: rv = num(m.group(1))
+                  if rv is None and rev:
+                      rv = num(rev.get_text().strip("() "))
                   if rv is None:
-                      for el in d.select("[aria-label]"):
-                          m = re.search(r"([\d,.]+K?)\s+(?:ratings?|reviews?)", el.get("aria-label", ""), re.I)
-                          if m:
-                              rv = num(m.group(1)); break
+                      m = re.search(r"out of 5 stars\W+\(([\d.,]+K?)\)", d.get_text(" ", strip=True), re.I)
+                      if m: rv = num(m.group(1))
                   sponsored = "sponsored" in d.get_text(" ", strip=True).lower()[:300]
                   p = None
                   if price:
@@ -108,8 +110,14 @@ jobs:
                           age = max((datetime.date.today() - d).days / 30.4, 0.5)
                       m = re.search(r"(\d{2,3}) pages", txt)
                       pages = int(m.group(1)) if m else None
-                      m = re.search(r"([\d,]+)\s+ratings?", txt)
-                      rat = int(m.group(1).replace(",", "")) if m else None
+                      rat = None
+                      el = soup.select_one("#acrCustomerReviewText")
+                      if el:
+                          m = re.search(r"([\d,]+)", el.get("aria-label", "") or el.get_text())
+                          if m: rat = int(m.group(1).replace(",", ""))
+                      if rat is None:
+                          m = re.search(r"([\d,]+)\s+global ratings?", txt)
+                          if m: rat = int(m.group(1).replace(",", ""))
                       if bsr or age or pages:
                           return {"bsr": bsr, "age_months": age, "pages": pages, "ratings_pdp": rat}
                   except Exception:
